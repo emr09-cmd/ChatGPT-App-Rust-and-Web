@@ -3,7 +3,7 @@
 use windows::{
     core::w,
     Win32::{
-        Foundation::{HWND, WPARAM},
+        Foundation::WPARAM,
         UI::{
             Input::KeyboardAndMouse::{
                 RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_G,
@@ -36,7 +36,7 @@ fn main() -> windows::core::Result<()> {
         let mut message = MSG::default();
 
         loop {
-            let result = GetMessageW(&mut message, HWND::default(), 0, 0);
+            let result = GetMessageW(&mut message, None, 0, 0);
 
             if result.0 == -1 {
                 let _ = UnregisterHotKey(None, HOTKEY_ID);
