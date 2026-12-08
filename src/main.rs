@@ -3,9 +3,9 @@
 use std::{env, path::PathBuf, process::Command};
 
 use windows::{
-    core::w,
+    core::{w, BOOL},
     Win32::{
-        Foundation::{BOOL, HWND, LPARAM, WPARAM},
+        Foundation::{HWND, LPARAM, WPARAM},
         UI::{
             Input::KeyboardAndMouse::{
                 RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_G,
@@ -61,8 +61,8 @@ fn close_chatgpt_window_if_open() -> bool {
             LPARAM(&mut hwnd as *mut HWND as isize),
         );
 
-        if hwnd.0 != std::ptr::null_mut() {
-            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        if !hwnd.0.is_null() {
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             return true;
         }
     }
