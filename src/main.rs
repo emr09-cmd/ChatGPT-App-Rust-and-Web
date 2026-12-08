@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "console")]
 
+use std::{env, path::PathBuf, process::Command};
+
 use windows::{
     core::w,
     Win32::{
@@ -19,8 +21,51 @@ use windows::{
 const HOTKEY_ID: i32 = 1;
 const CHATGPT_URL: &str = "https://chatgpt.com";
 
+fn browser_app_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+
+    for variable in ["PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"] {
+        if let Some(base) = env::var_os(variable) {
+            let base = PathBuf::from(base);
+
+            paths.push(base.join("Microsoft/Edge/Application/msedge.exe"));
+            paths.push(base.join("Google/Chrome/Application/chrome.exe"));
+        }
+    }
+
+    paths
+}
+
+fn open_chatgpt_app_window() {
+    // Prefer Edge, then Chrome. Their --app mode opens a standalone window
+    // without the normal tabs and address bar.
+    for browser in browser_app_paths() {
+        if browser.is_file() {
+            if Command::new(&browser)
+                .arg(format!("--app={CHATGPT_URL}"))
+                .spawn()
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+
+    // Fallback for systems without Edge or Chrome at the usual install paths.
+    // This opens ChatGPT in the default browser.
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            w!("open"),
+            w!("https://chatgpt.com"),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 fn main() -> windows::core::Result<()> {
-    // Ctrl + Alt + G opens ChatGPT in the system's default browser.
     unsafe {
         RegisterHotKey(
             None,
@@ -30,7 +75,7 @@ fn main() -> windows::core::Result<()> {
         )?;
 
         println!("ChatGPT Hotkey is running.");
-        println!("Press Ctrl + Alt + G to open {CHATGPT_URL}.");
+        println!("Press Ctrl + Alt + G to open ChatGPT in an app-style window.");
         println!("Press Ctrl + C in this window to quit.");
 
         let mut message = MSG::default();
@@ -48,14 +93,7 @@ fn main() -> windows::core::Result<()> {
             }
 
             if message.message == WM_HOTKEY && message.wParam == WPARAM(HOTKEY_ID as usize) {
-                let _ = ShellExecuteW(
-                    None,
-                    w!("open"),
-                    w!("https://chatgpt.com"),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                );
+                open_chatgpt_app_window();
             }
 
             let _ = TranslateMessage(&message);
