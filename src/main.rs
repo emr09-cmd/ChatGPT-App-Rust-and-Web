@@ -25,24 +25,6 @@ const CHATGPT_URL: &str = "https://chatgpt.com";
 const WINDOW_WIDTH: &str = "900";
 const WINDOW_HEIGHT: &str = "650";
 
-unsafe extern "system" fn find_window_for_process(hwnd: HWND, result: LPARAM) -> BOOL {
-    let target_pid = result.0 as u32;
-    let mut window_pid = 0u32;
-
-    unsafe {
-        GetWindowThreadProcessId(hwnd, Some(&mut window_pid));
-    }
-
-    if window_pid == target_pid {
-        unsafe {
-            *(result.0 as *mut HWND) = hwnd;
-        }
-        return BOOL(0);
-    }
-
-    BOOL(1)
-}
-
 fn find_owned_window(process_id: u32) -> Option<HWND> {
     let mut found = HWND::default();
 
