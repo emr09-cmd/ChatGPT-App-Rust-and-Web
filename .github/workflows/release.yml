@@ -50,19 +50,23 @@ jobs:
               throw "Release $tag already exists. Choose a new version number."
             }
 
-            Write-Host "Tag $tag exists but has no GitHub Release. Reusing the existing tag."
-            $tagRefspec = "refs/tags/${tag}:refs/tags/${tag}"
-            git fetch origin $tagRefspec
+            Write-Host "Tag $tag exists but has no GitHub Release. Moving it to the latest main commit so it includes current fixes."
+            git tag --force $tag main
             if ($LASTEXITCODE -ne 0) {
-              throw "Could not fetch existing tag $tag."
+              throw "Could not update existing tag $tag."
+            }
+
+            git push --force origin $tag
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not update remote tag $tag."
             }
           }
           else {
-            Write-Host "Creating new tag $tag."
+            Write-Host "Creating new tag $tag at the latest main commit."
 
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag $tag
+            git tag $tag main
             if ($LASTEXITCODE -ne 0) {
               throw "Could not create tag $tag."
             }
