@@ -13,41 +13,68 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Create version tag, build Windows executable, and publish release
+    name: Create or reuse version tag, build Windows executable, and publish release
     runs-on: windows-latest
 
     steps:
-      - name: Check out source
+      - name: Check out main branch
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
 
-      - name: Validate version and create Git tag
+      - name: Validate version and create or reuse Git tag
+        id: version
         shell: pwsh
         env:
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') {
             throw "Invalid version. Enter a version like 1.0.0 (without the v prefix)."
           }
 
           $tag = "v$env:VERSION"
-          $existing = git ls-remote --tags origin "refs/tags/$tag"
-          if ($LASTEXITCODE -eq 0 -and $existing) {
-            throw "Tag $tag already exists. Choose a new version number."
+          $existingTag = git ls-remote --tags origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not check whether tag $tag exists."
           }
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag $tag
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not create tag $tag."
+          if ($existingTag) {
+            Write-Host "Tag $tag already exists. Checking whether a GitHub Release exists."
+
+            gh release view $tag --json tagName 2>$null
+            $releaseExists = ($LASTEXITCODE -eq 0)
+
+            if ($releaseExists) {
+              throw "Release $tag already exists. Choose a new version number."
+            }
+
+            Write-Host "Tag $tag exists but has no GitHub Release. Reusing the existing tag."
+            git fetch origin "refs/tags/$tag:refs/tags/$tag"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not fetch existing tag $tag."
+            }
+          }
+          else {
+            Write-Host "Creating new tag $tag."
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag $tag
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not create tag $tag."
+            }
+
+            git push origin $tag
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not push tag $tag."
+            }
           }
 
-          git push origin $tag
+          git checkout $tag
           if ($LASTEXITCODE -ne 0) {
-            throw "Could not push tag $tag."
+            throw "Could not check out tag $tag."
           }
 
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
