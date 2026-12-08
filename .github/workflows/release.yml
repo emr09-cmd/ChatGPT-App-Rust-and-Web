@@ -51,7 +51,8 @@ jobs:
             }
 
             Write-Host "Tag $tag exists but has no GitHub Release. Reusing the existing tag."
-            git fetch origin "refs/tags/$tag:refs/tags/$tag"
+            $tagRefspec = "refs/tags/${tag}:refs/tags/${tag}"
+            git fetch origin $tagRefspec
             if ($LASTEXITCODE -ne 0) {
               throw "Could not fetch existing tag $tag."
             }
