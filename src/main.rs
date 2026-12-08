@@ -13,8 +13,8 @@ use windows::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
                 DispatchMessageW, EnumWindows, GetMessageW, GetWindowTextLengthW,
-                GetWindowTextW, IsWindowVisible, PostMessageW, TranslateMessage, MSG,
-                WM_CLOSE, WM_HOTKEY, SW_SHOWNORMAL,
+                GetWindowTextW, IsWindowVisible, ShowWindow, TranslateMessage, MSG,
+                SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, WM_HOTKEY,
             },
         },
     },
@@ -26,10 +26,6 @@ const WINDOW_WIDTH: &str = "900";
 const WINDOW_HEIGHT: &str = "650";
 
 unsafe extern "system" fn find_chatgpt_window(hwnd: HWND, result: LPARAM) -> BOOL {
-    if !unsafe { IsWindowVisible(hwnd).as_bool() } {
-        return BOOL(1);
-    }
-
     let length = unsafe { GetWindowTextLengthW(hwnd) };
     if length <= 0 {
         return BOOL(1);
@@ -52,7 +48,7 @@ unsafe extern "system" fn find_chatgpt_window(hwnd: HWND, result: LPARAM) -> BOO
     BOOL(1)
 }
 
-fn close_chatgpt_window_if_open() -> bool {
+fn find_chatgpt_window_handle() -> Option<HWND> {
     let mut hwnd = HWND::default();
 
     unsafe {
@@ -60,14 +56,13 @@ fn close_chatgpt_window_if_open() -> bool {
             Some(find_chatgpt_window),
             LPARAM(&mut hwnd as *mut HWND as isize),
         );
-
-        if !hwnd.0.is_null() {
-            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-            return true;
-        }
     }
 
-    false
+    if hwnd.0.is_null() {
+        None
+    } else {
+        Some(hwnd)
+    }
 }
 
 fn browser_app_paths() -> Vec<PathBuf> {
@@ -114,7 +109,17 @@ fn open_chatgpt_app_window() {
 }
 
 fn toggle_chatgpt_window() {
-    if !close_chatgpt_window_if_open() {
+    if let Some(hwnd) = find_chatgpt_window_handle() {
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                // Hide only the ChatGPT window. Keep this hotkey app running.
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            } else {
+                // Bring the existing hidden window back instead of opening another one.
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+        }
+    } else {
         open_chatgpt_app_window();
     }
 }
@@ -129,7 +134,7 @@ fn main() -> windows::core::Result<()> {
         )?;
 
         println!("ChatGPT Hotkey is running.");
-        println!("Press Ctrl + Alt + G to open or close the compact ChatGPT window.");
+        println!("Press Ctrl + Alt + G to show or hide the ChatGPT window.");
         println!("Press Ctrl + C in this window to quit.");
 
         let mut message = MSG::default();
