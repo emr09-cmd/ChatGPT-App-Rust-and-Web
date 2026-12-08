@@ -1,23 +1,56 @@
 name: Build and publish Windows release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version number (for example: 1.0.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   build-and-release:
-    name: Build Windows executable and publish versioned release
+    name: Create version tag, build Windows executable, and publish release
     runs-on: windows-latest
 
     steps:
-      - name: Check out tagged source
+      - name: Check out source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: main
+          fetch-depth: 0
+
+      - name: Validate version and create Git tag
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid version. Enter a version like 1.0.0 (without the v prefix)."
+          }
+
+          $tag = "v$env:VERSION"
+          $existing = git ls-remote --tags origin "refs/tags/$tag"
+          if ($LASTEXITCODE -eq 0 -and $existing) {
+            throw "Tag $tag already exists. Choose a new version number."
+          }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag $tag
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not create tag $tag."
+          }
+
+          git push origin $tag
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not push tag $tag."
+          }
+
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -31,8 +64,9 @@ jobs:
       - name: Publish versioned GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TAG }}
+          target_commitish: main
           make_latest: true
           generate_release_notes: true
           fail_on_unmatched_files: true
