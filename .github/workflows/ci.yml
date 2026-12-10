@@ -32,3 +32,10 @@ jobs:
 
       - name: Build release executable
         run: cargo build --release
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: chatgpt-hotkey-windows
+          path: target/release/chatgpt-hotkey.exe
+          if-no-files-found: error
