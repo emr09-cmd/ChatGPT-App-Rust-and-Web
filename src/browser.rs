@@ -122,7 +122,7 @@ pub fn launch(browser: &Browser, settings: &Settings, data_dir: &Path, offscreen
 
     let mut command = Command::new(&browser.exe);
     command
-        .arg(format!("--app={}", settings.url))
+        .arg(format!("--app={}", crate::config::URL))
         .arg(format!("--window-size={},{}", settings.width, settings.height))
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("--no-first-run")
