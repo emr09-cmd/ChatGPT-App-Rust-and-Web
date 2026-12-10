@@ -90,6 +90,9 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Run tests
+        run: cargo test
+
       - name: Build release executable
         run: cargo build --release
 
