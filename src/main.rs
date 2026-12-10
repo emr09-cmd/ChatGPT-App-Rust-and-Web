@@ -4,6 +4,7 @@
 mod autostart;
 mod browser;
 mod config;
+mod log;
 mod win;
 
 use std::{
@@ -87,6 +88,8 @@ struct App {
     hotkey_registered: bool,
     /// The dedicated ChatGPT window, once found.
     chat_window: HWND,
+    /// Process that owns the chat window, used to re-attach if the handle is lost.
+    browser_pid: Option<u32>,
     launch: Option<browser::Launch>,
     /// The user asked for the window while the browser was still starting.
     show_when_ready: bool,
@@ -235,12 +238,21 @@ impl App {
 
     fn chat_window(&mut self) -> Option<HWND> {
         if !self.chat_window.is_null() && unsafe { IsWindow(self.chat_window) } != 0 {
-            Some(self.chat_window)
-        } else {
-            // The user closed it (or the browser exited); a new one will be launched.
-            self.chat_window = null_mut();
-            None
+            return Some(self.chat_window);
         }
+
+        // The tracked handle is gone. If its browser process is still running
+        // with a window, re-attach to that instead of starting another one.
+        if !self.chat_window.is_null() {
+            log::write("tracked window handle is gone");
+        }
+        self.chat_window = null_mut();
+        if let Some(hwnd) = self.browser_pid.and_then(browser::adopt) {
+            log::write("re-attached to the browser's existing window");
+            self.chat_window = hwnd;
+            return Some(hwnd);
+        }
+        None
     }
 
     fn chat_window_shown(&mut self) -> bool {
@@ -267,8 +279,10 @@ impl App {
             }
         } else if self.launch.is_some() {
             // Still starting: show it as soon as it is ready.
+            log::write("hotkey pressed while the browser is still starting");
             self.show_when_ready = true;
         } else {
+            log::write("hotkey pressed: no window, starting the browser");
             self.start_launch(true);
         }
     }
@@ -282,15 +296,18 @@ impl App {
             }
             return;
         };
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                ShowWindow(hwnd, SW_SHOW);
+            }
+        }
         if self.needs_center {
             self.needs_center = false;
             center_window(hwnd);
         }
         unsafe {
-            ShowWindow(hwnd, SW_SHOW);
-            if IsIconic(hwnd) != 0 {
-                ShowWindow(hwnd, SW_RESTORE);
-            }
             SetForegroundWindow(hwnd);
         }
         self.apply_always_on_top();
@@ -346,6 +363,7 @@ impl App {
             return;
         };
 
+        log::write(&format!("starting {} (visible: {show})", browser.exe.display()));
         match browser::launch(&browser, &self.settings, &data_dir, !show) {
             Ok(launch) => {
                 self.launch = Some(launch);
@@ -370,32 +388,52 @@ impl App {
             return;
         };
 
-        if let Some(hwnd) = launch.poll() {
+        if let Some((hwnd, how)) = launch.poll() {
             self.launch = None;
             self.chat_window = hwnd;
+            self.browser_pid = Some(browser::window_pid(hwnd));
+            log::write(&format!("found the ChatGPT window ({how})"));
             unsafe {
                 KillTimer(self.hwnd, TIMER_LAUNCH);
             }
-            if self.show_when_ready {
-                self.show_when_ready = false;
-                self.show();
-            } else {
-                unsafe {
-                    ShowWindow(hwnd, SW_HIDE);
-                }
-                self.apply_always_on_top();
-                self.chat_had_focus = false;
-            }
+            self.finish_launch(hwnd);
         } else if launch.timed_out() {
+            let pid = launch.pid();
             self.launch = None;
             unsafe {
                 KillTimer(self.hwnd, TIMER_LAUNCH);
             }
+            // Last resort: the window may exist but not have matched (for
+            // example if it was minimised). Attach to it instead of letting
+            // the next press start a second one.
+            if let Some(hwnd) = browser::adopt(pid) {
+                log::write("launch timed out, but attached to the started process's window");
+                self.chat_window = hwnd;
+                self.browser_pid = Some(pid);
+                self.finish_launch(hwnd);
+                return;
+            }
+            log::write("launch timed out: no window found");
+            self.show_when_ready = false;
             self.notify(
                 "ChatGPT window did not appear",
                 "The browser started but no window was found. Press the shortcut to try again.",
                 true,
             );
+        }
+    }
+
+    /// Show a freshly found window if the user asked for it, otherwise hide it.
+    fn finish_launch(&mut self, hwnd: HWND) {
+        if self.show_when_ready {
+            self.show_when_ready = false;
+            self.show();
+        } else {
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            self.apply_always_on_top();
+            self.chat_had_focus = false;
         }
     }
 
@@ -616,6 +654,7 @@ fn run() -> Result<(), String> {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
+    log::init();
     let settings_path = config::settings_path().ok_or("%APPDATA% is not set, so settings cannot be stored.")?;
     let loaded = config::load_or_create(&settings_path)?;
     autostart::refresh_location();
@@ -664,6 +703,7 @@ fn run() -> Result<(), String> {
         settings_path,
         hotkey_registered: false,
         chat_window: null_mut(),
+        browser_pid: None,
         launch: None,
         show_when_ready: false,
         needs_center: false,

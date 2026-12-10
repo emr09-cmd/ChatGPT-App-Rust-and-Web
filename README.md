@@ -71,3 +71,4 @@ Debug builds (`cargo run`) keep a console window for troubleshooting. Run the te
 - Windows 10/11.
 - Needs Google Chrome, Brave or Microsoft Edge (preinstalled on Windows) for the dedicated window. Each browser keeps its own login, so you sign in once the first time you switch. Without one of them, ChatGPT opens in your default browser instead. That window works normally, but the shortcut can't hide it.
 - Nothing is sent anywhere by this app and no API key is needed. Your ChatGPT login is stored by the browser in `%LOCALAPPDATA%\ChatGPTHotkey\`.
+- If something misbehaves, `%LOCALAPPDATA%\ChatGPTHotkey\log.txt` records when windows are started and found (it contains no chat content).
