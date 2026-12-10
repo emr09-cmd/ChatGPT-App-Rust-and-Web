@@ -32,9 +32,14 @@ url = https://chatgpt.com
 width = 900
 height = 650
 
-# Browser used for the dedicated window: auto, edge, chrome, brave,
+# Browser used for the dedicated window: auto, chrome, brave, edge,
 # or a full path to a Chromium-based browser .exe.
+# auto tries Chrome, then Brave, and uses Edge only if neither is installed.
 browser = auto
+
+# Start the browser hidden when this app starts, so the shortcut shows ChatGPT
+# instantly instead of waiting for a browser to launch.
+prewarm = true
 
 # Hide the window automatically when you click somewhere else.
 hide_on_focus_loss = false
@@ -214,6 +219,7 @@ pub struct Settings {
     pub width: u32,
     pub height: u32,
     pub browser: BrowserChoice,
+    pub prewarm: bool,
     pub hide_on_focus_loss: bool,
     pub always_on_top: bool,
 }
@@ -226,6 +232,7 @@ impl Default for Settings {
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
             browser: BrowserChoice::Auto,
+            prewarm: true,
             hide_on_focus_loss: false,
             always_on_top: false,
         }
@@ -294,6 +301,10 @@ pub fn parse(text: &str) -> (Settings, Vec<String>) {
                     _ => BrowserChoice::Path(PathBuf::from(value)),
                 }
             }
+            "prewarm" => match parse_bool(value) {
+                Some(flag) => settings.prewarm = flag,
+                None => warnings.push("prewarm must be true or false.".to_string()),
+            },
             "hide_on_focus_loss" => match parse_bool(value) {
                 Some(flag) => settings.hide_on_focus_loss = flag,
                 None => warnings.push("hide_on_focus_loss must be true or false.".to_string()),
@@ -390,14 +401,14 @@ mod tests {
     fn reads_all_settings() {
         let (settings, warnings) = parse(
             "# comment\r\nhotkey=Win+Shift+C\r\nurl = \"https://chatgpt.com/?temporary-chat=true\"\r\n\
-             width=1200\r\nheight=800\r\nbrowser = chrome\r\nhide_on_focus_loss = yes\r\nalways_on_top=on\r\n",
+             width=1200\r\nheight=800\r\nbrowser = chrome\r\nprewarm = no\r\nhide_on_focus_loss = yes\r\nalways_on_top=on\r\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(settings.hotkey.display(), "Shift+Win+C");
         assert_eq!(settings.url, "https://chatgpt.com/?temporary-chat=true");
         assert_eq!((settings.width, settings.height), (1200, 800));
         assert_eq!(settings.browser, BrowserChoice::Chrome);
-        assert!(settings.hide_on_focus_loss && settings.always_on_top);
+        assert!(!settings.prewarm && settings.hide_on_focus_loss && settings.always_on_top);
 
         let (settings, _) = parse(r"browser = C:\Apps\Vivaldi\vivaldi.exe");
         assert_eq!(settings.browser, BrowserChoice::Path(PathBuf::from(r"C:\Apps\Vivaldi\vivaldi.exe")));

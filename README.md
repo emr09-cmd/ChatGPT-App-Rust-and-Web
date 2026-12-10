@@ -11,14 +11,15 @@ A tiny Windows tray app that gives ChatGPT its own window and lets you show or h
 ## Features
 
 - **Runs in the system tray**, with no console window. Left-click the icon to show or hide ChatGPT. Right-click it for the menu.
-- **Dedicated ChatGPT window.** ChatGPT opens as an app window in Edge, Chrome or Brave, using a separate profile, so your normal browser tabs are never hidden. You stay logged in between runs.
+- **Instant.** The browser is started hidden when the app starts, so the shortcut shows ChatGPT immediately instead of waiting for a browser to launch (turn off with `prewarm = false`).
+- **Dedicated ChatGPT window.** ChatGPT opens as a plain app window (no tabs or address bar) in Chrome, Brave or Edge, using a separate profile, so your normal browser tabs are never hidden. You stay logged in between runs. Auto tries Chrome first, then Brave, and only uses Edge if neither is installed. It is a normal browser window, not an embedded WebView2.
 - **Configurable shortcut**, window size, URL and browser. Changes apply as soon as you save the settings file.
 - **Start with Windows**, toggled from the tray menu.
 - **Optional hide-on-focus-loss**, a drop-down style where clicking anywhere else hides ChatGPT.
 - **Optional always-on-top.**
 - **Single instance.** Starting the app again (for example from a pinned shortcut) toggles the window instead of starting a second copy.
 - Clear tray notifications if the shortcut is already taken by another app or the settings contain mistakes.
-- Restores a hidden ChatGPT window when you quit, so no invisible browser is left running.
+- Closes the hidden ChatGPT window when you quit, so no invisible browser is left running.
 
 ## Settings
 
@@ -33,8 +34,12 @@ url = https://chatgpt.com
 width = 900
 height = 650
 
-# auto, edge, chrome, brave, or a full path to a Chromium-based browser .exe
+# auto (Chrome, then Brave, then Edge), chrome, brave, edge,
+# or a full path to a Chromium-based browser .exe
 browser = auto
+
+# Start the browser hidden at launch so the shortcut is instant
+prewarm = true
 
 hide_on_focus_loss = false
 always_on_top = false
@@ -64,5 +69,5 @@ Debug builds (`cargo run`) keep a console window for troubleshooting. Run the te
 ## Notes
 
 - Windows 10/11.
-- Needs Microsoft Edge (preinstalled on Windows), Google Chrome or Brave for the dedicated window. Without one of them, ChatGPT opens in your default browser instead. That window works normally, but the shortcut can't hide it.
+- Needs Google Chrome, Brave or Microsoft Edge (preinstalled on Windows) for the dedicated window. Each browser keeps its own login, so you sign in once the first time you switch. Without one of them, ChatGPT opens in your default browser instead. That window works normally, but the shortcut can't hide it.
 - Nothing is sent anywhere by this app and no API key is needed. Your ChatGPT login is stored by the browser in `%LOCALAPPDATA%\ChatGPTHotkey\`.

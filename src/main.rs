@@ -8,6 +8,7 @@ mod win;
 
 use std::{
     cell::RefCell,
+    ffi::c_void,
     fs,
     path::PathBuf,
     ptr::{null, null_mut},
@@ -16,7 +17,7 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
@@ -28,13 +29,14 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
             DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GA_ROOTOWNER, GetAncestor, GetCursorPos,
-            GetForegroundWindow, GetMessageW, GetSystemMetrics, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION,
-            IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LoadIconW, LoadImageW,
-            MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-            RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SetForegroundWindow, SetMenuDefaultItem, SetTimer, SetWindowPos, ShowWindow, TPM_NONOTIFY,
-            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-            WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+            GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowRect, HICON, HWND_NOTOPMOST, HWND_TOPMOST,
+            IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LoadIconW,
+            LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+            RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetMenuDefaultItem, SetTimer,
+            SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+            TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+            WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
         },
     },
 };
@@ -86,6 +88,11 @@ struct App {
     /// The dedicated ChatGPT window, once found.
     chat_window: HWND,
     launch: Option<browser::Launch>,
+    /// The user asked for the window while the browser was still starting.
+    show_when_ready: bool,
+    /// The window was started off-screen (pre-warm) and needs centring before
+    /// it is first shown.
+    needs_center: bool,
     /// Whether the chat window has had focus since it was last shown; used by
     /// hide-on-focus-loss so it does not hide before the user ever clicked it.
     chat_had_focus: bool,
@@ -207,6 +214,9 @@ impl App {
         self.update_focus_timer();
         self.apply_always_on_top();
         self.tray_refresh_tooltip();
+        if self.settings.prewarm && self.chat_window().is_none() && self.launch.is_none() {
+            self.start_launch(false);
+        }
 
         if !self.hotkey_registered {
             self.notify("Shortcut unavailable", &self.hotkey_conflict_message(), true);
@@ -255,19 +265,27 @@ impl App {
             } else {
                 self.show();
             }
-        } else if self.launch.is_none() {
-            self.start_launch();
+        } else if self.launch.is_some() {
+            // Still starting: show it as soon as it is ready.
+            self.show_when_ready = true;
+        } else {
+            self.start_launch(true);
         }
-        // Otherwise a launch is in progress; ignore repeated presses.
     }
 
     fn show(&mut self) {
         let Some(hwnd) = self.chat_window() else {
-            if self.launch.is_none() {
-                self.start_launch();
+            if self.launch.is_some() {
+                self.show_when_ready = true;
+            } else {
+                self.start_launch(true);
             }
             return;
         };
+        if self.needs_center {
+            self.needs_center = false;
+            center_window(hwnd);
+        }
         unsafe {
             ShowWindow(hwnd, SW_SHOW);
             if IsIconic(hwnd) != 0 {
@@ -303,9 +321,15 @@ impl App {
         }
     }
 
-    fn start_launch(&mut self) {
+    /// Starts the dedicated browser window. With `show` false the window is
+    /// started off-screen and hidden as soon as it exists (pre-warming).
+    fn start_launch(&mut self, show: bool) {
         let browser = match browser::find(&self.settings.browser) {
             Ok(browser) => browser,
+            Err(problem) if !show => {
+                self.notify("ChatGPT window not pre-loaded", &problem, true);
+                return;
+            }
             Err(problem) => {
                 self.open_in_default_browser();
                 self.notify(
@@ -322,11 +346,14 @@ impl App {
             return;
         };
 
-        match browser::launch(&browser, &self.settings, &data_dir) {
+        match browser::launch(&browser, &self.settings, &data_dir, !show) {
             Ok(launch) => {
                 self.launch = Some(launch);
+                self.show_when_ready = show;
+                self.needs_center = !show;
                 unsafe {
-                    SetTimer(self.hwnd, TIMER_LAUNCH, 100, None);
+                    // Poll fast so a pre-warmed window is hidden before it can flash.
+                    SetTimer(self.hwnd, TIMER_LAUNCH, 15, None);
                 }
             }
             Err(error) => {
@@ -348,10 +375,17 @@ impl App {
             self.chat_window = hwnd;
             unsafe {
                 KillTimer(self.hwnd, TIMER_LAUNCH);
-                SetForegroundWindow(hwnd);
             }
-            self.apply_always_on_top();
-            self.chat_had_focus = false;
+            if self.show_when_ready {
+                self.show_when_ready = false;
+                self.show();
+            } else {
+                unsafe {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
+                self.apply_always_on_top();
+                self.chat_had_focus = false;
+            }
         } else if launch.timed_out() {
             self.launch = None;
             unsafe {
@@ -391,15 +425,31 @@ impl App {
                 self.hotkey_registered = false;
             }
         }
-        // Never leave an invisible browser running with no way to reach it.
+        // Never leave an invisible browser running with no way to reach it:
+        // close the hidden window (your login stays saved in its profile).
         if let Some(hwnd) = self.chat_window() {
             unsafe {
                 if IsWindowVisible(hwnd) == 0 {
-                    ShowWindow(hwnd, SW_SHOW);
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
                 }
             }
         }
         self.tray_remove();
+    }
+}
+
+fn center_window(hwnd: HWND) {
+    unsafe {
+        let mut work = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut rect = work;
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, 0) == 0
+            || GetWindowRect(hwnd, &mut rect) == 0
+        {
+            return;
+        }
+        let x = work.left + ((work.right - work.left) - (rect.right - rect.left)).max(0) / 2;
+        let y = work.top + ((work.bottom - work.top) - (rect.bottom - rect.top)).max(0) / 2;
+        SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -615,6 +665,8 @@ fn run() -> Result<(), String> {
         hotkey_registered: false,
         chat_window: null_mut(),
         launch: None,
+        show_when_ready: false,
+        needs_center: false,
         chat_had_focus: false,
     };
 
@@ -623,6 +675,9 @@ fn run() -> Result<(), String> {
     app.update_focus_timer();
     unsafe {
         SetTimer(hwnd, TIMER_SETTINGS, 1000, None);
+    }
+    if app.settings.prewarm {
+        app.start_launch(false);
     }
 
     if !app.hotkey_registered {

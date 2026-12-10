@@ -28,7 +28,8 @@ enum Kind {
     Brave,
 }
 
-const ALL_KINDS: [Kind; 3] = [Kind::Edge, Kind::Chrome, Kind::Brave];
+/// Auto order. Edge is last: it is only used when nothing else is installed.
+const ALL_KINDS: [Kind; 3] = [Kind::Chrome, Kind::Brave, Kind::Edge];
 
 impl Kind {
     fn relative_path(self) -> &'static str {
@@ -98,7 +99,9 @@ pub struct Launch {
     started: Instant,
 }
 
-pub fn launch(browser: &Browser, settings: &Settings, data_dir: &Path) -> io::Result<Launch> {
+/// `offscreen` starts the window far outside the screen so a pre-warmed
+/// browser does not flash before it is hidden.
+pub fn launch(browser: &Browser, settings: &Settings, data_dir: &Path, offscreen: bool) -> io::Result<Launch> {
     let profile = data_dir.join(&browser.profile_name);
     fs::create_dir_all(&profile)?;
 
@@ -112,13 +115,21 @@ pub fn launch(browser: &Browser, settings: &Settings, data_dir: &Path) -> io::Re
         AllowSetForegroundWindow(ASFW_ANY);
     }
 
-    let child = Command::new(&browser.exe)
+    let mut command = Command::new(&browser.exe);
+    command
         .arg(format!("--app={}", settings.url))
         .arg(format!("--window-size={},{}", settings.width, settings.height))
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
-        .spawn()?;
+        // Keep the page responsive while the window is hidden or covered,
+        // so showing it again is instant.
+        .arg("--disable-renderer-backgrounding")
+        .arg("--disable-backgrounding-occluded-windows");
+    if offscreen {
+        command.arg("--window-position=-32000,-32000");
+    }
+    let child = command.spawn()?;
 
     Ok(Launch { child, existing, started: Instant::now() })
 }
