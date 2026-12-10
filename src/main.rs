@@ -5,6 +5,7 @@ mod autostart;
 mod browser;
 mod config;
 mod log;
+mod settings_ui;
 mod win;
 
 use std::{
@@ -29,15 +30,16 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-            DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GA_ROOTOWNER, GetAncestor, GetCursorPos,
-            GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowRect, HICON, HWND_NOTOPMOST, HWND_TOPMOST,
-            IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LoadIconW,
-            LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-            RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetMenuDefaultItem, SetTimer,
+            DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GA_ROOTOWNER, GWL_EXSTYLE, GetAncestor,
+            GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON,
+            HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION, IMAGE_ICON, IsDialogMessageW, IsIconic, IsWindow,
+            IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+            MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
+            SM_CYICON, SM_CYSMICON, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetMenuDefaultItem, SetTimer, SetWindowLongPtrW,
             SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
             TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
-            WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+            WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
         },
     },
 };
@@ -65,6 +67,7 @@ const CMD_OPEN_IN_BROWSER: usize = 101;
 const CMD_AUTOSTART: usize = 102;
 const CMD_EDIT_SETTINGS: usize = 103;
 const CMD_QUIT: usize = 104;
+const CMD_SETTINGS: usize = 105;
 
 /// Explorer broadcasts this after it restarts; the tray icon must be re-added.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -86,6 +89,7 @@ struct App {
     settings_path: PathBuf,
     settings_modified: Option<SystemTime>,
     hotkey_registered: bool,
+    tray_visible: bool,
     /// The dedicated ChatGPT window, once found.
     chat_window: HWND,
     /// Process that owns the chat window, used to re-attach if the handle is lost.
@@ -124,7 +128,8 @@ impl App {
         }
     }
 
-    fn tray_add(&self) {
+    fn tray_add(&mut self) {
+        self.tray_visible = true;
         let mut data = self.tray_data();
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
@@ -136,6 +141,9 @@ impl App {
     }
 
     fn tray_refresh_tooltip(&self) {
+        if !self.tray_visible {
+            return;
+        }
         let mut data = self.tray_data();
         data.uFlags = NIF_TIP;
         win::copy_into(&mut data.szTip, &self.tooltip());
@@ -144,7 +152,11 @@ impl App {
         }
     }
 
-    fn tray_remove(&self) {
+    fn tray_remove(&mut self) {
+        if !self.tray_visible {
+            return;
+        }
+        self.tray_visible = false;
         let data = self.tray_data();
         unsafe {
             Shell_NotifyIconW(NIM_DELETE, &data);
@@ -153,6 +165,9 @@ impl App {
 
     /// Non-blocking notification from the tray icon.
     fn notify(&self, title: &str, message: &str, warning: bool) {
+        if !self.tray_visible {
+            return;
+        }
         let mut data = self.tray_data();
         data.uFlags = NIF_INFO;
         data.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
@@ -193,6 +208,47 @@ impl App {
         }
     }
 
+    /// Applies everything that depends on the current settings.
+    fn after_settings_change(&mut self) {
+        self.update_focus_timer();
+        self.apply_always_on_top();
+        self.apply_taskbar_button();
+        if self.settings.show_tray_icon {
+            if !self.tray_visible {
+                self.tray_add();
+            }
+        } else {
+            self.tray_remove();
+        }
+        self.tray_refresh_tooltip();
+        if self.settings.prewarm && self.chat_window().is_none() && self.launch.is_none() {
+            self.start_launch(false);
+        }
+    }
+
+    /// Applies settings chosen in the Settings window and saves them.
+    fn apply(&mut self, new: config::Settings) -> Result<(), String> {
+        let old = self.settings.clone();
+        let hotkey_changed = new.hotkey != old.hotkey;
+        self.settings = new;
+
+        if hotkey_changed || !self.hotkey_registered {
+            self.register_hotkey();
+            if !self.hotkey_registered {
+                let taken = self.settings.hotkey.display();
+                self.settings = old;
+                self.register_hotkey();
+                return Err(format!("{taken} is already used by another app. Choose a different shortcut."));
+            }
+        }
+
+        config::save(&self.settings_path, &self.settings)?;
+        // Our own write must not trigger the "settings updated" reload.
+        self.settings_modified = modified_time(&self.settings_path);
+        self.after_settings_change();
+        Ok(())
+    }
+
     fn check_settings_file(&mut self) {
         let modified = modified_time(&self.settings_path);
         if modified.is_none() || modified == self.settings_modified {
@@ -214,12 +270,7 @@ impl App {
         if hotkey_changed || !self.hotkey_registered {
             self.register_hotkey();
         }
-        self.update_focus_timer();
-        self.apply_always_on_top();
-        self.tray_refresh_tooltip();
-        if self.settings.prewarm && self.chat_window().is_none() && self.launch.is_none() {
-            self.start_launch(false);
-        }
+        self.after_settings_change();
 
         if !self.hotkey_registered {
             self.notify("Shortcut unavailable", &self.hotkey_conflict_message(), true);
@@ -296,6 +347,7 @@ impl App {
             }
             return;
         };
+        set_taskbar_button(hwnd, self.settings.show_in_taskbar);
         unsafe {
             if IsIconic(hwnd) != 0 {
                 ShowWindow(hwnd, SW_RESTORE);
@@ -323,6 +375,12 @@ impl App {
         self.chat_had_focus = false;
     }
 
+    fn apply_taskbar_button(&mut self) {
+        if let Some(hwnd) = self.chat_window() {
+            set_taskbar_button(hwnd, self.settings.show_in_taskbar);
+        }
+    }
+
     fn apply_always_on_top(&mut self) {
         if let Some(hwnd) = self.chat_window() {
             let order = if self.settings.always_on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
@@ -333,7 +391,7 @@ impl App {
     }
 
     fn open_in_default_browser(&self) {
-        if !win::shell_open(&self.settings.url, None) {
+        if !win::shell_open(config::URL, None) {
             self.notify("Could not open ChatGPT", "Windows could not open your default browser.", true);
         }
     }
@@ -432,6 +490,7 @@ impl App {
             unsafe {
                 ShowWindow(hwnd, SW_HIDE);
             }
+            self.apply_taskbar_button();
             self.apply_always_on_top();
             self.chat_had_focus = false;
         }
@@ -474,6 +533,52 @@ impl App {
         }
         self.tray_remove();
     }
+}
+
+/// Shows or hides the window's taskbar button. A window can only lose its
+/// button while hidden, so a visible window is briefly hidden and shown again.
+fn set_taskbar_button(hwnd: HWND, show: bool) {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let wanted = if show {
+            (style & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+        } else {
+            (style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
+        };
+        if wanted == style {
+            return;
+        }
+        let visible = IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0;
+        if visible {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted as isize);
+        if visible {
+            ShowWindow(hwnd, SW_SHOWNA);
+        }
+    }
+}
+
+/// Opens the Settings window with the current settings.
+pub fn open_settings_window() {
+    if let Some(settings) = with_app(|app| app.settings.clone()) {
+        settings_ui::open(&settings);
+    }
+}
+
+/// Applies and saves settings from the Settings window.
+pub fn apply_settings(settings: config::Settings) -> Result<(), String> {
+    with_app(|app| app.apply(settings)).unwrap_or_else(|| Err("The app is busy. Try again.".to_string()))
+}
+
+/// Opens the settings file in Notepad.
+pub fn open_advanced_settings() {
+    with_app(|app| {
+        let path = format!("\"{}\"", app.settings_path.display());
+        if !win::shell_open("notepad.exe", Some(&path)) {
+            app.notify("Could not open settings", &app.settings_path.display().to_string(), true);
+        }
+    });
 }
 
 fn center_window(hwnd: HWND) {
@@ -523,7 +628,8 @@ fn show_tray_menu(hwnd: HWND) {
         append_menu_item(menu, CMD_OPEN_IN_BROWSER, "Open in default browser", false);
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         append_menu_item(menu, CMD_AUTOSTART, "Start with Windows", autostart::is_enabled());
-        append_menu_item(menu, CMD_EDIT_SETTINGS, "Edit settings...", false);
+        append_menu_item(menu, CMD_SETTINGS, "Settings...", false);
+        append_menu_item(menu, CMD_EDIT_SETTINGS, "Advanced settings...", false);
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         append_menu_item(menu, CMD_QUIT, "Quit", false);
         SetMenuDefaultItem(menu, CMD_TOGGLE as u32, 0);
@@ -554,14 +660,8 @@ fn show_tray_menu(hwnd: HWND) {
                 with_app(|app| app.notify("Start with Windows", &error, true));
             }
         }
-        CMD_EDIT_SETTINGS => {
-            with_app(|app| {
-                let path = format!("\"{}\"", app.settings_path.display());
-                if !win::shell_open("notepad.exe", Some(&path)) {
-                    app.notify("Could not open settings", &app.settings_path.display().to_string(), true);
-                }
-            });
-        }
+        CMD_SETTINGS => open_settings_window(),
+        CMD_EDIT_SETTINGS => open_advanced_settings(),
         CMD_QUIT => unsafe {
             with_app(App::shutdown);
             DestroyWindow(hwnd);
@@ -577,7 +677,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             0
         }
         WM_TOGGLE_REQUEST => {
-            with_app(App::toggle);
+            // With the tray icon hidden, starting the app again is the way to
+            // reach Settings.
+            if with_app(|app| app.tray_visible).unwrap_or(true) {
+                with_app(App::toggle);
+            } else {
+                open_settings_window();
+            }
             0
         }
         WM_TRAY => {
@@ -606,7 +712,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             0
         }
         _ if message != 0 && message == TASKBAR_CREATED.load(Ordering::Relaxed) => {
-            with_app(|app| app.tray_add());
+            with_app(|app| {
+                if app.tray_visible {
+                    app.tray_add();
+                }
+            });
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
@@ -614,17 +724,18 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
 }
 
 fn load_icon() -> HICON {
+    unsafe { load_icon_sized(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) }
+}
+
+pub fn load_icon_large() -> HICON {
+    unsafe { load_icon_sized(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON)) }
+}
+
+fn load_icon_sized(width: i32, height: i32) -> HICON {
     unsafe {
         let module = GetModuleHandleW(null());
         // Resource ID 1 is embedded by build.rs (app.rc).
-        let icon = LoadImageW(
-            module,
-            1 as _,
-            IMAGE_ICON,
-            GetSystemMetrics(SM_CXSMICON),
-            GetSystemMetrics(SM_CYSMICON),
-            LR_DEFAULTCOLOR,
-        );
+        let icon = LoadImageW(module, 1 as _, IMAGE_ICON, width, height, LR_DEFAULTCOLOR);
         if icon.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { icon }
     }
 }
@@ -702,6 +813,7 @@ fn run() -> Result<(), String> {
         settings: loaded.settings,
         settings_path,
         hotkey_registered: false,
+        tray_visible: false,
         chat_window: null_mut(),
         browser_pid: None,
         launch: None,
@@ -711,7 +823,9 @@ fn run() -> Result<(), String> {
     };
 
     app.register_hotkey();
-    app.tray_add();
+    if app.settings.show_tray_icon {
+        app.tray_add();
+    }
     app.update_focus_timer();
     unsafe {
         SetTimer(hwnd, TIMER_SETTINGS, 1000, None);
@@ -747,6 +861,11 @@ fn run() -> Result<(), String> {
                     return Err("The message loop failed unexpectedly.".to_string());
                 }
                 _ => {
+                    // Keep Tab, Enter and Esc working in the Settings window.
+                    let settings_window = settings_ui::window();
+                    if !settings_window.is_null() && IsDialogMessageW(settings_window, &message) != 0 {
+                        continue;
+                    }
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }

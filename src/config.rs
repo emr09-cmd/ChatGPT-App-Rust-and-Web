@@ -14,39 +14,10 @@ pub const MOD_SHIFT: u32 = 0x0004;
 pub const MOD_WIN: u32 = 0x0008;
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+G";
-pub const DEFAULT_URL: &str = "https://chatgpt.com";
+/// The page the app opens. It is fixed and cannot be changed in settings.
+pub const URL: &str = "https://chatgpt.com";
 pub const DEFAULT_WIDTH: u32 = 900;
 pub const DEFAULT_HEIGHT: u32 = 650;
-
-pub const DEFAULT_FILE: &str = r#"# ChatGPT Hotkey settings
-# Changes are picked up automatically a moment after you save this file.
-
-# Global shortcut. Combine Ctrl, Alt, Shift and Win with one key, e.g.
-#   Ctrl+Alt+G   Ctrl+Shift+Space   Win+Alt+C   Alt+`   F9
-hotkey = Ctrl+Alt+G
-
-# Page to open in the dedicated window.
-url = https://chatgpt.com
-
-# Size of the window the first time it opens.
-width = 900
-height = 650
-
-# Browser used for the dedicated window: auto, chrome, brave, edge,
-# or a full path to a Chromium-based browser .exe.
-# auto tries Chrome, then Brave, and uses Edge only if neither is installed.
-browser = auto
-
-# Start the browser hidden when this app starts, so the shortcut shows ChatGPT
-# instantly instead of waiting for a browser to launch.
-prewarm = true
-
-# Hide the window automatically when you click somewhere else.
-hide_on_focus_loss = false
-
-# Keep the window above other windows while it is shown.
-always_on_top = false
-"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hotkey {
@@ -171,14 +142,22 @@ impl Hotkey {
         }
 
         let vk = vk.ok_or_else(|| format!("\"{text}\" has no key, only modifiers."))?;
+        Hotkey::from_parts(modifiers, vk).map_err(|problem| format!("\"{text}\": {problem}"))
+    }
+
+    /// Builds a hotkey from modifier flags and a virtual-key code, rejecting
+    /// combinations that would break normal typing.
+    pub fn from_parts(modifiers: u32, vk: u32) -> Result<Hotkey, String> {
         let is_function_key = (0x70..=0x87).contains(&vk);
 
-        if modifiers == 0 && !is_function_key {
-            return Err(format!("\"{text}\" needs at least one of Ctrl, Alt, Shift or Win (only F1-F24 work alone)."));
+        if vk == 0 {
+            return Err("choose a key.".to_string());
         }
-
+        if modifiers == 0 && !is_function_key {
+            return Err("needs at least one of Ctrl, Alt, Shift or Win (only F1-F24 work alone).".to_string());
+        }
         if modifiers == MOD_SHIFT && !is_function_key {
-            return Err(format!("\"{text}\" would block normal typing. Add Ctrl, Alt or Win."));
+            return Err("would block normal typing. Add Ctrl, Alt or Win.".to_string());
         }
 
         Ok(Hotkey { modifiers, vk })
@@ -215,11 +194,12 @@ pub enum BrowserChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub hotkey: Hotkey,
-    pub url: String,
     pub width: u32,
     pub height: u32,
     pub browser: BrowserChoice,
     pub prewarm: bool,
+    pub show_tray_icon: bool,
+    pub show_in_taskbar: bool,
     pub hide_on_focus_loss: bool,
     pub always_on_top: bool,
 }
@@ -228,11 +208,12 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             hotkey: Hotkey::parse(DEFAULT_HOTKEY).expect("default hotkey is valid"),
-            url: DEFAULT_URL.to_string(),
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
             browser: BrowserChoice::Auto,
             prewarm: true,
+            show_tray_icon: true,
+            show_in_taskbar: true,
             hide_on_focus_loss: false,
             always_on_top: false,
         }
@@ -277,11 +258,9 @@ pub fn parse(text: &str) -> (Settings, Vec<String>) {
                 Err(error) => warnings.push(format!("{error} Using {DEFAULT_HOTKEY}.")),
             },
             "url" => {
-                let lower = value.to_ascii_lowercase();
-                if lower.starts_with("https://") || lower.starts_with("http://") {
-                    settings.url = value.to_string();
-                } else {
-                    warnings.push(format!("url must start with https://. Using {DEFAULT_URL}."));
+                // The address is locked. Only mention it if someone tried to change it.
+                if value.trim_end_matches('/') != URL {
+                    warnings.push(format!("The address is locked to {URL} and cannot be changed."));
                 }
             }
             "width" => match parse_size(value, 320, 8000) {
@@ -304,6 +283,14 @@ pub fn parse(text: &str) -> (Settings, Vec<String>) {
             "prewarm" => match parse_bool(value) {
                 Some(flag) => settings.prewarm = flag,
                 None => warnings.push("prewarm must be true or false.".to_string()),
+            },
+            "show_tray_icon" => match parse_bool(value) {
+                Some(flag) => settings.show_tray_icon = flag,
+                None => warnings.push("show_tray_icon must be true or false.".to_string()),
+            },
+            "show_in_taskbar" => match parse_bool(value) {
+                Some(flag) => settings.show_in_taskbar = flag,
+                None => warnings.push("show_in_taskbar must be true or false.".to_string()),
             },
             "hide_on_focus_loss" => match parse_bool(value) {
                 Some(flag) => settings.hide_on_focus_loss = flag,
@@ -330,6 +317,76 @@ pub fn local_data_dir() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("ChatGPTHotkey"))
 }
 
+fn flag(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
+/// Renders the settings file, including explanatory comments.
+pub fn render(settings: &Settings) -> String {
+    let browser = match &settings.browser {
+        BrowserChoice::Auto => "auto".to_string(),
+        BrowserChoice::Chrome => "chrome".to_string(),
+        BrowserChoice::Brave => "brave".to_string(),
+        BrowserChoice::Edge => "edge".to_string(),
+        BrowserChoice::Path(path) => path.display().to_string(),
+    };
+
+    format!(
+        "# ChatGPT Hotkey advanced settings\n\
+# Most of these are also in Settings (tray icon > Settings).\n\
+# Changes are picked up automatically a moment after you save this file.\n\
+\n\
+# Global shortcut. Combine Ctrl, Alt, Shift and Win with one key, e.g.\n\
+#   Ctrl+Alt+G   Ctrl+Shift+Space   Win+Alt+C   Alt+`   F9\n\
+hotkey = {hotkey}\n\
+\n\
+# The page that opens is locked to {URL} and cannot be changed.\n\
+\n\
+# Size of the window the first time it opens.\n\
+width = {width}\n\
+height = {height}\n\
+\n\
+# Browser used for the dedicated window: auto, chrome, brave, edge,\n\
+# or a full path to a Chromium-based browser .exe.\n\
+# auto tries Chrome, then Brave, and uses Edge only if neither is installed.\n\
+browser = {browser}\n\
+\n\
+# Start the browser hidden when this app starts, so the shortcut shows ChatGPT\n\
+# instantly instead of waiting for a browser to launch.\n\
+prewarm = {prewarm}\n\
+\n\
+# Show the icon in the system tray. If you hide it, start the app again to\n\
+# open Settings.\n\
+show_tray_icon = {tray}\n\
+\n\
+# Show the ChatGPT window in the taskbar (and Alt+Tab).\n\
+show_in_taskbar = {taskbar}\n\
+\n\
+# Hide the window automatically when you click somewhere else.\n\
+hide_on_focus_loss = {focus}\n\
+\n\
+# Keep the window above other windows while it is shown.\n\
+always_on_top = {top}\n",
+        hotkey = settings.hotkey.display(),
+        width = settings.width,
+        height = settings.height,
+        prewarm = flag(settings.prewarm),
+        tray = flag(settings.show_tray_icon),
+        taskbar = flag(settings.show_in_taskbar),
+        focus = flag(settings.hide_on_focus_loss),
+        top = flag(settings.always_on_top),
+    )
+}
+
+/// Writes the settings file.
+pub fn save(path: &Path, settings: &Settings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    fs::write(path, render(settings).replace('\n', "\r\n"))
+        .map_err(|e| format!("Could not write {}: {e}", path.display()))
+}
+
 pub struct Loaded {
     pub settings: Settings,
     pub warnings: Vec<String>,
@@ -339,11 +396,7 @@ pub struct Loaded {
 /// Loads the settings file, creating it with defaults when it does not exist.
 pub fn load_or_create(path: &Path) -> Result<Loaded, String> {
     if !path.exists() {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
-        }
-        fs::write(path, DEFAULT_FILE.replace('\n', "\r\n"))
-            .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        save(path, &Settings::default())?;
         return Ok(Loaded { settings: Settings::default(), warnings: Vec::new(), created: true });
     }
 
@@ -359,9 +412,37 @@ mod tests {
 
     #[test]
     fn default_file_parses_cleanly() {
-        let (settings, warnings) = parse(DEFAULT_FILE);
+        let (settings, warnings) = parse(&render(&Settings::default()));
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn saved_settings_round_trip() {
+        let custom = Settings {
+            hotkey: Hotkey::parse("Ctrl+Shift+Space").unwrap(),
+            width: 1111,
+            height: 777,
+            browser: BrowserChoice::Path(PathBuf::from(r"C:\Apps\Vivaldi\vivaldi.exe")),
+            prewarm: false,
+            show_tray_icon: false,
+            show_in_taskbar: false,
+            hide_on_focus_loss: true,
+            always_on_top: true,
+        };
+        let (parsed, warnings) = parse(&render(&custom));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(parsed, custom);
+    }
+
+    #[test]
+    fn address_is_locked() {
+        let (settings, warnings) = parse("url = https://example.com\n");
+        assert_eq!(settings, Settings::default());
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        // The old default line is accepted silently.
+        let (_, warnings) = parse("url = https://chatgpt.com\n");
+        assert!(warnings.is_empty());
     }
 
     #[test]
@@ -400,14 +481,14 @@ mod tests {
     #[test]
     fn reads_all_settings() {
         let (settings, warnings) = parse(
-            "# comment\r\nhotkey=Win+Shift+C\r\nurl = \"https://chatgpt.com/?temporary-chat=true\"\r\n\
-             width=1200\r\nheight=800\r\nbrowser = chrome\r\nprewarm = no\r\nhide_on_focus_loss = yes\r\nalways_on_top=on\r\n",
+            "# comment\r\nhotkey=Win+Shift+C\r\n\
+             width=1200\r\nheight=800\r\nbrowser = chrome\r\nprewarm = no\r\nshow_tray_icon = no\r\nshow_in_taskbar = off\r\nhide_on_focus_loss = yes\r\nalways_on_top=on\r\n",
         );
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(settings.hotkey.display(), "Shift+Win+C");
-        assert_eq!(settings.url, "https://chatgpt.com/?temporary-chat=true");
         assert_eq!((settings.width, settings.height), (1200, 800));
         assert_eq!(settings.browser, BrowserChoice::Chrome);
+        assert!(!settings.show_tray_icon && !settings.show_in_taskbar);
         assert!(!settings.prewarm && settings.hide_on_focus_loss && settings.always_on_top);
 
         let (settings, _) = parse(r"browser = C:\Apps\Vivaldi\vivaldi.exe");

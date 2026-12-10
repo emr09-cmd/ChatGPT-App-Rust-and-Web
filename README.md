@@ -10,10 +10,10 @@ A tiny Windows tray app that gives ChatGPT its own window and lets you show or h
 
 ## Features
 
-- **Runs in the system tray**, with no console window. Left-click the icon to show or hide ChatGPT. Right-click it for the menu.
+- **Runs in the system tray**, with no console window. Left-click the icon to show or hide ChatGPT. Right-click it for the menu. The tray icon and the taskbar button can each be hidden.
 - **Instant.** The browser is started hidden when the app starts, so the shortcut shows ChatGPT immediately instead of waiting for a browser to launch (turn off with `prewarm = false`).
 - **Dedicated ChatGPT window.** ChatGPT opens as a plain app window (no tabs or address bar) in Chrome, Brave or Edge, using a separate profile, so your normal browser tabs are never hidden. You stay logged in between runs. Auto tries Chrome first, then Brave, and only uses Edge if neither is installed. It is a normal browser window, not an embedded WebView2.
-- **Configurable shortcut**, window size, URL and browser. Changes apply as soon as you save the settings file.
+- **Settings window** for the shortcut, browser, window size and options, plus an advanced settings file. Changes apply right away.
 - **Start with Windows**, toggled from the tray menu.
 - **Optional hide-on-focus-loss**, a drop-down style where clicking anywhere else hides ChatGPT.
 - **Optional always-on-top.**
@@ -23,14 +23,30 @@ A tiny Windows tray app that gives ChatGPT its own window and lets you show or h
 
 ## Settings
 
-Right-click the tray icon and choose **Edit settings...**. The file lives at `%APPDATA%\ChatGPTHotkey\settings.ini`:
+Right-click the tray icon and choose **Settings...** to change things in a normal window:
+
+- the shortcut (click the box and press the keys you want)
+- the browser (Automatic, Chrome, Brave or Edge) and the window size
+- Start with Windows
+- Show the icon in the system tray
+- Show ChatGPT in the taskbar (turn this off to hide its taskbar button; it also leaves Alt+Tab)
+- Load ChatGPT in the background so it opens instantly
+- Hide ChatGPT when you click somewhere else
+- Keep ChatGPT on top of other windows
+
+The address is **locked** to https://chatgpt.com. It is shown in Settings but can't be changed there or in the settings file.
+
+If you hide the tray icon, start the app again (for example from its `.exe` or a shortcut) to open Settings. The keyboard shortcut keeps working.
+
+### Advanced settings
+
+**Advanced settings...** in the tray menu opens the settings file in Notepad: `%APPDATA%\ChatGPTHotkey\settings.ini`. It has everything in Settings plus a few extras, such as shortcuts that use the Windows key and a custom Chromium browser path. Changes apply a moment after you save.
 
 ```ini
 # Combine Ctrl, Alt, Shift and Win with one key, e.g.
 #   Ctrl+Alt+G   Ctrl+Shift+Space   Win+Alt+C   Alt+`   F9
 hotkey = Ctrl+Alt+G
 
-url = https://chatgpt.com
 width = 900
 height = 650
 
@@ -38,16 +54,14 @@ height = 650
 # or a full path to a Chromium-based browser .exe
 browser = auto
 
-# Start the browser hidden at launch so the shortcut is instant
 prewarm = true
-
+show_tray_icon = true
+show_in_taskbar = true
 hide_on_focus_loss = false
 always_on_top = false
 ```
 
 Supported keys are A–Z, 0–9, F1–F24, Num0–Num9, Space, Enter, Tab, Esc, Backspace, Insert, Delete, Home, End, PageUp, PageDown, the arrow keys, and `` ` - = [ ] ; ' , . / \ ``.
-
-Tip: `url = https://chatgpt.com/?temporary-chat=true` opens temporary chats by default.
 
 ## Install
 
