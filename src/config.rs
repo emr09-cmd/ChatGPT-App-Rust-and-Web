@@ -14,6 +14,7 @@ pub const MOD_SHIFT: u32 = 0x0004;
 pub const MOD_WIN: u32 = 0x0008;
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+G";
+pub const DEFAULT_RESET_HOTKEY: &str = "Ctrl+Alt+Shift+R";
 /// The page the app opens. It is fixed and cannot be changed in settings.
 pub const URL: &str = "https://chatgpt.com";
 pub const DEFAULT_WIDTH: u32 = 900;
@@ -198,6 +199,10 @@ pub struct Settings {
     pub height: u32,
     pub browser: BrowserChoice,
     pub prewarm: bool,
+    /// Shortcut that clears the ChatGPT window's cache. `None` = no shortcut.
+    pub reset_hotkey: Option<Hotkey>,
+    /// Whether the reset also removes cookies, so you are signed out.
+    pub reset_clears_login: bool,
     pub show_tray_icon: bool,
     pub show_in_taskbar: bool,
     pub hide_on_focus_loss: bool,
@@ -212,6 +217,8 @@ impl Default for Settings {
             height: DEFAULT_HEIGHT,
             browser: BrowserChoice::Auto,
             prewarm: true,
+            reset_hotkey: Some(Hotkey::parse(DEFAULT_RESET_HOTKEY).expect("default reset hotkey is valid")),
+            reset_clears_login: false,
             show_tray_icon: true,
             show_in_taskbar: true,
             hide_on_focus_loss: false,
@@ -280,6 +287,20 @@ pub fn parse(text: &str) -> (Settings, Vec<String>) {
                     _ => BrowserChoice::Path(PathBuf::from(value)),
                 }
             }
+            "reset_hotkey" => {
+                if matches!(value.to_ascii_lowercase().as_str(), "" | "none" | "off") {
+                    settings.reset_hotkey = None;
+                } else {
+                    match Hotkey::parse(value) {
+                        Ok(hotkey) => settings.reset_hotkey = Some(hotkey),
+                        Err(error) => warnings.push(format!("{error} Using {DEFAULT_RESET_HOTKEY}.")),
+                    }
+                }
+            }
+            "reset_clears_login" => match parse_bool(value) {
+                Some(flag) => settings.reset_clears_login = flag,
+                None => warnings.push("reset_clears_login must be true or false.".to_string()),
+            },
             "prewarm" => match parse_bool(value) {
                 Some(flag) => settings.prewarm = flag,
                 None => warnings.push("prewarm must be true or false.".to_string()),
@@ -355,6 +376,13 @@ browser = {browser}\n\
 # instantly instead of waiting for a browser to launch.\n\
 prewarm = {prewarm}\n\
 \n\
+# Shortcut that clears the ChatGPT window's cache (fixes stuck pages and\n\
+# uploads). Use none to turn it off.\n\
+reset_hotkey = {reset_hotkey}\n\
+\n\
+# Also sign out when clearing the cache (removes cookies and saved logins).\n\
+reset_clears_login = {reset_clears_login}\n\
+\n\
 # Show the icon in the system tray. If you hide it, start the app again to\n\
 # open Settings.\n\
 show_tray_icon = {tray}\n\
@@ -371,6 +399,8 @@ always_on_top = {top}\n",
         width = settings.width,
         height = settings.height,
         prewarm = flag(settings.prewarm),
+        reset_hotkey = settings.reset_hotkey.map_or_else(|| "none".to_string(), |hotkey| hotkey.display()),
+        reset_clears_login = flag(settings.reset_clears_login),
         tray = flag(settings.show_tray_icon),
         taskbar = flag(settings.show_in_taskbar),
         focus = flag(settings.hide_on_focus_loss),
@@ -425,6 +455,8 @@ mod tests {
             height: 777,
             browser: BrowserChoice::Path(PathBuf::from(r"C:\Apps\Vivaldi\vivaldi.exe")),
             prewarm: false,
+            reset_hotkey: None,
+            reset_clears_login: true,
             show_tray_icon: false,
             show_in_taskbar: false,
             hide_on_focus_loss: true,
@@ -433,6 +465,22 @@ mod tests {
         let (parsed, warnings) = parse(&render(&custom));
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(parsed, custom);
+    }
+
+    #[test]
+    fn reset_hotkey_can_be_set_or_turned_off() {
+        let (settings, warnings) = parse("reset_hotkey = Ctrl+Alt+F5\nreset_clears_login = yes\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings.reset_hotkey.unwrap().display(), "Ctrl+Alt+F5");
+        assert!(settings.reset_clears_login);
+
+        let (settings, warnings) = parse("reset_hotkey = none\n");
+        assert!(warnings.is_empty());
+        assert_eq!(settings.reset_hotkey, None);
+
+        let (settings, warnings) = parse("reset_hotkey = Shift+A\n");
+        assert_eq!(settings.reset_hotkey, Settings::default().reset_hotkey);
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]

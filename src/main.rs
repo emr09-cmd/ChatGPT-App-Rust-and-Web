@@ -56,6 +56,7 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_TOGGLE_REQUEST: u32 = WM_APP + 2;
 
 const HOTKEY_ID: i32 = 1;
+const RESET_HOTKEY_ID: i32 = 2;
 const TRAY_ID: u32 = 1;
 
 const TIMER_LAUNCH: usize = 1;
@@ -68,6 +69,7 @@ const CMD_AUTOSTART: usize = 102;
 const CMD_EDIT_SETTINGS: usize = 103;
 const CMD_QUIT: usize = 104;
 const CMD_SETTINGS: usize = 105;
+const CMD_RESET_CACHE: usize = 106;
 
 /// Explorer broadcasts this after it restarts; the tray icon must be re-added.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -89,6 +91,7 @@ struct App {
     settings_path: PathBuf,
     settings_modified: Option<SystemTime>,
     hotkey_registered: bool,
+    reset_hotkey_registered: bool,
     tray_visible: bool,
     /// The dedicated ChatGPT window, once found.
     chat_window: HWND,
@@ -180,14 +183,56 @@ impl App {
 
     // ----- hotkey and settings -----
 
+    /// Registers the show/hide shortcut and the cache-reset shortcut.
+    /// Only the show/hide one is required; a conflicting reset shortcut is
+    /// reported but does not stop the app.
     fn register_hotkey(&mut self) {
         unsafe {
-            if self.hotkey_registered {
-                UnregisterHotKey(self.hwnd, HOTKEY_ID);
-            }
+            UnregisterHotKey(self.hwnd, HOTKEY_ID);
+            UnregisterHotKey(self.hwnd, RESET_HOTKEY_ID);
             let hotkey = self.settings.hotkey;
             self.hotkey_registered =
                 RegisterHotKey(self.hwnd, HOTKEY_ID, hotkey.modifiers | MOD_NOREPEAT, hotkey.vk) != 0;
+            self.reset_hotkey_registered = match self.settings.reset_hotkey {
+                Some(reset) => {
+                    RegisterHotKey(self.hwnd, RESET_HOTKEY_ID, reset.modifiers | MOD_NOREPEAT, reset.vk) != 0
+                }
+                None => false,
+            };
+        }
+    }
+
+    /// Clears the ChatGPT window's cache (or everything, with sign-out) and
+    /// opens a fresh window.
+    fn reset_cache(&mut self) {
+        let Some(data_dir) = config::local_data_dir() else {
+            self.notify("Could not clear the cache", "%LOCALAPPDATA% is not set.", true);
+            return;
+        };
+
+        let pid = self.launch.as_ref().map(|launch| launch.pid()).or(self.browser_pid);
+        // Forget the old window first so nothing re-attaches to it.
+        self.chat_window = null_mut();
+        self.browser_pid = None;
+        self.launch = None;
+        self.show_when_ready = false;
+
+        let clear_login = self.settings.reset_clears_login;
+        match browser::clear_cache(&data_dir, pid, clear_login) {
+            Ok(removed) => {
+                log::write(&format!("cache reset: {removed} folder(s) removed, sign-out: {clear_login}"));
+                let message = if clear_login {
+                    "Cache and cookies were cleared. You will need to sign in again."
+                } else {
+                    "Cache was cleared. You stay signed in."
+                };
+                self.notify("ChatGPT reset", message, false);
+                self.start_launch(true);
+            }
+            Err(problem) => {
+                log::write(&format!("cache reset failed: {problem}"));
+                self.notify("Could not clear the cache", &problem, true);
+            }
         }
     }
 
@@ -229,7 +274,7 @@ impl App {
     /// Applies settings chosen in the Settings window and saves them.
     fn apply(&mut self, new: config::Settings) -> Result<(), String> {
         let old = self.settings.clone();
-        let hotkey_changed = new.hotkey != old.hotkey;
+        let hotkey_changed = new.hotkey != old.hotkey || new.reset_hotkey != old.reset_hotkey;
         self.settings = new;
 
         if hotkey_changed || !self.hotkey_registered {
@@ -264,7 +309,8 @@ impl App {
             }
         };
 
-        let hotkey_changed = loaded.settings.hotkey != self.settings.hotkey;
+        let hotkey_changed = loaded.settings.hotkey != self.settings.hotkey
+            || loaded.settings.reset_hotkey != self.settings.reset_hotkey;
         self.settings = loaded.settings;
 
         if hotkey_changed || !self.hotkey_registered {
@@ -521,6 +567,10 @@ impl App {
                 UnregisterHotKey(self.hwnd, HOTKEY_ID);
                 self.hotkey_registered = false;
             }
+            if self.reset_hotkey_registered {
+                UnregisterHotKey(self.hwnd, RESET_HOTKEY_ID);
+                self.reset_hotkey_registered = false;
+            }
         }
         // Never leave an invisible browser running with no way to reach it:
         // close the hidden window (your login stays saved in its profile).
@@ -626,6 +676,7 @@ fn show_tray_menu(hwnd: HWND) {
         }
         append_menu_item(menu, CMD_TOGGLE, &toggle_label, false);
         append_menu_item(menu, CMD_OPEN_IN_BROWSER, "Open in default browser", false);
+        append_menu_item(menu, CMD_RESET_CACHE, "Clear cache and reload", false);
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         append_menu_item(menu, CMD_AUTOSTART, "Start with Windows", autostart::is_enabled());
         append_menu_item(menu, CMD_SETTINGS, "Settings...", false);
@@ -661,6 +712,7 @@ fn show_tray_menu(hwnd: HWND) {
             }
         }
         CMD_SETTINGS => open_settings_window(),
+        CMD_RESET_CACHE => with_app(App::reset_cache).unwrap_or(()),
         CMD_EDIT_SETTINGS => open_advanced_settings(),
         CMD_QUIT => unsafe {
             with_app(App::shutdown);
@@ -674,6 +726,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
     match message {
         WM_HOTKEY if wparam == HOTKEY_ID as usize => {
             with_app(App::toggle);
+            0
+        }
+        WM_HOTKEY if wparam == RESET_HOTKEY_ID as usize => {
+            with_app(App::reset_cache);
             0
         }
         WM_TOGGLE_REQUEST => {
@@ -813,6 +869,7 @@ fn run() -> Result<(), String> {
         settings: loaded.settings,
         settings_path,
         hotkey_registered: false,
+        reset_hotkey_registered: false,
         tray_visible: false,
         chat_window: null_mut(),
         browser_pid: None,
