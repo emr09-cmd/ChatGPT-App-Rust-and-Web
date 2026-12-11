@@ -47,6 +47,8 @@ const ID_PREWARM: i32 = 114;
 const ID_FOCUS: i32 = 115;
 const ID_TOP: i32 = 116;
 const ID_ADVANCED: i32 = 120;
+const ID_RESET_HOTKEY: i32 = 117;
+const ID_RESET_LOGIN: i32 = 118;
 
 // msctls_hotkey32 messages and modifier flags.
 const HKM_SETHOTKEY: u32 = 0x0401;
@@ -117,7 +119,7 @@ pub fn open(settings: &Settings) {
         let scale = |value: i32| value * dpi as i32 / 96;
 
         // Client area size at 96 dpi.
-        let (client_w, client_h) = (440, 420);
+        let (client_w, client_h) = (440, 470);
         let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let mut frame = RECT { left: 0, top: 0, right: scale(client_w), bottom: scale(client_h) };
         AdjustWindowRectExForDpi(&mut frame, style, 0, 0, dpi);
@@ -333,9 +335,29 @@ fn build_controls(parent: HWND, font: HFONT, dpi: u32, settings: &Settings) {
         "If the tray icon is hidden, start this app again to open Settings.",
         0,
         0,
-        (16, 332, 408, 20),
+        (16, 392, 408, 20),
         0,
     );
+
+    // Cache reset shortcut.
+    label("Clear cache shortcut", 332);
+    let reset = child(
+        parent,
+        font,
+        &scale,
+        "msctls_hotkey32",
+        "",
+        WS_TABSTOP,
+        WS_EX_CLIENTEDGE,
+        (150, 328, 274, 24),
+        ID_RESET_HOTKEY,
+    );
+    let reset_value =
+        settings.reset_hotkey.map_or(0, |hotkey| ((flags_from_modifiers(hotkey.modifiers) << 8) | hotkey.vk) as usize);
+    unsafe {
+        SendMessageW(reset, HKM_SETHOTKEY, reset_value, 0);
+    }
+    checkbox("Clearing the cache also signs me out", 360, ID_RESET_LOGIN, settings.reset_clears_login);
 
     // Buttons.
     child(
@@ -346,11 +368,41 @@ fn build_controls(parent: HWND, font: HFONT, dpi: u32, settings: &Settings) {
         "Advanced settings...",
         WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
-        (16, 372, 150, 30),
+        (16, 420, 150, 30),
         ID_ADVANCED,
     );
-    child(parent, font, &scale, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, (254, 372, 84, 30), IDCANCEL);
-    child(parent, font, &scale, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, (346, 372, 78, 30), IDOK);
+    child(parent, font, &scale, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, (254, 420, 84, 30), IDCANCEL);
+    child(parent, font, &scale, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, (346, 420, 78, 30), IDOK);
+}
+
+/// Converts the hotkey control's modifier flags into our modifier bits.
+fn modifiers_from_flags(flags: u32) -> u32 {
+    let mut modifiers = 0;
+    if flags & HOTKEYF_CONTROL != 0 {
+        modifiers |= MOD_CONTROL;
+    }
+    if flags & HOTKEYF_ALT != 0 {
+        modifiers |= MOD_ALT;
+    }
+    if flags & HOTKEYF_SHIFT != 0 {
+        modifiers |= MOD_SHIFT;
+    }
+    modifiers
+}
+
+/// Converts our modifier bits into the hotkey control's flags.
+fn flags_from_modifiers(modifiers: u32) -> u32 {
+    let mut flags = 0;
+    if modifiers & MOD_CONTROL != 0 {
+        flags |= HOTKEYF_CONTROL;
+    }
+    if modifiers & MOD_ALT != 0 {
+        flags |= HOTKEYF_ALT;
+    }
+    if modifiers & MOD_SHIFT != 0 {
+        flags |= HOTKEYF_SHIFT;
+    }
+    flags
 }
 
 fn checked(hwnd: HWND, id: i32) -> bool {
@@ -416,6 +468,17 @@ fn read_settings(hwnd: HWND, original: &Settings) -> Result<Settings, String> {
     settings.prewarm = checked(hwnd, ID_PREWARM);
     settings.hide_on_focus_loss = checked(hwnd, ID_FOCUS);
     settings.always_on_top = checked(hwnd, ID_TOP);
+
+    // The cache shortcut is optional: an empty box turns it off.
+    let reset_value = unsafe { SendMessageW(GetDlgItem(hwnd, ID_RESET_HOTKEY), HKM_GETHOTKEY, 0, 0) } as u32;
+    let (reset_vk, reset_flags) = (reset_value & 0xFF, (reset_value >> 8) & 0xFF);
+    settings.reset_hotkey = if reset_vk == 0 {
+        None
+    } else {
+        let modifiers = modifiers_from_flags(reset_flags);
+        Some(Hotkey::from_parts(modifiers, reset_vk).map_err(|problem| format!("The cache shortcut {problem}"))?)
+    };
+    settings.reset_clears_login = checked(hwnd, ID_RESET_LOGIN);
     Ok(settings)
 }
 

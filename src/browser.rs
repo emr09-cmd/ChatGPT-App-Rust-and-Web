@@ -268,3 +268,90 @@ unsafe extern "system" fn collect_chromium_window(hwnd: HWND, data: LPARAM) -> i
 
     1 // keep enumerating
 }
+
+/// Folders inside a Chromium profile that hold cached data only. Deleting
+/// them keeps cookies, so you stay signed in.
+const CACHE_FOLDERS: &[&str] = &[
+    "Default/Cache",
+    "Default/Code Cache",
+    "Default/GPUCache",
+    "Default/Service Worker",
+    "Default/DawnCache",
+    "GrShaderCache",
+    "ShaderCache",
+    "GraphiteDawnCache",
+];
+
+/// Stops the dedicated browser (with all its helper processes) and clears its
+/// cache. With `clear_login` the whole profile is removed, which also signs
+/// you out. Only the app's own profile folders are touched.
+pub fn clear_cache(data_dir: &Path, browser_pid: Option<u32>, clear_login: bool) -> Result<usize, String> {
+    if let Some(pid) = browser_pid {
+        stop_process_tree(pid);
+    }
+
+    let profiles = match fs::read_dir(data_dir) {
+        Ok(entries) => entries.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| {
+            path.is_dir() && path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("BrowserProfile"))
+        }),
+        Err(_) => return Ok(0), // Nothing has been created yet.
+    };
+
+    let mut removed = 0;
+    let mut failed = Vec::new();
+    for profile in profiles {
+        let targets: Vec<PathBuf> = if clear_login {
+            vec![profile.clone()]
+        } else {
+            CACHE_FOLDERS.iter().map(|folder| profile.join(folder)).collect()
+        };
+
+        for target in targets {
+            if !target.exists() {
+                continue;
+            }
+            if remove_with_retries(&target) {
+                removed += 1;
+            } else {
+                failed.push(target.display().to_string());
+            }
+        }
+    }
+
+    if failed.is_empty() {
+        Ok(removed)
+    } else {
+        Err(format!("Some files are still in use. Close ChatGPT and try again: {}", failed.join(", ")))
+    }
+}
+
+fn remove_with_retries(path: &Path) -> bool {
+    // Browser files can stay locked for a moment after the process exits.
+    for attempt in 0..6 {
+        let result = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        match result {
+            Ok(()) => return true,
+            Err(_) if attempt < 5 => std::thread::sleep(Duration::from_millis(250)),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+fn stop_process_tree(pid: u32) {
+    let mut command = Command::new("taskkill");
+    // /T stops the browser's helper processes too; /F forces it.
+    command
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Do not flash a console window.
+        command.creation_flags(0x0800_0000);
+    }
+    let _ = command.status();
+    // Give Windows a moment to release the profile files.
+    std::thread::sleep(Duration::from_millis(400));
+}

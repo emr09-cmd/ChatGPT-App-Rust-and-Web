@@ -31,6 +31,7 @@ Right-click the tray icon and choose **Settings...** to change things in a norma
 - Show the icon in the system tray
 - Show ChatGPT in the taskbar (turn this off to hide its taskbar button; it also leaves Alt+Tab)
 - Load ChatGPT in the background so it opens instantly
+- **Clear cache shortcut** (default Ctrl+Alt+Shift+R) for stuck pages or failing uploads. It closes the ChatGPT window, clears its cache and opens a fresh one. Turn on **Clearing the cache also signs me out** to remove cookies too. The same thing is in the tray menu as **Clear cache and reload**.
 - Hide ChatGPT when you click somewhere else
 - Keep ChatGPT on top of other windows
 
@@ -55,6 +56,12 @@ height = 650
 browser = auto
 
 prewarm = true
+
+# Shortcut that clears the window's cache (none = off).
+# reset_clears_login = true also signs you out.
+reset_hotkey = Ctrl+Alt+Shift+R
+reset_clears_login = false
+
 show_tray_icon = true
 show_in_taskbar = true
 hide_on_focus_loss = false
