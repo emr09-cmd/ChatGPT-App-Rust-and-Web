@@ -289,6 +289,9 @@ pub fn clear_cache(data_dir: &Path, browser_pid: Option<u32>, clear_login: bool)
     if let Some(pid) = browser_pid {
         stop_process_tree(pid);
     }
+    // Other browser processes can use this profile too (helpers, or a window
+    // opened earlier that we are no longer tracking), so stop by profile path.
+    stop_profile_processes(data_dir);
 
     let profiles = match fs::read_dir(data_dir) {
         Ok(entries) => entries.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| {
@@ -326,16 +329,40 @@ pub fn clear_cache(data_dir: &Path, browser_pid: Option<u32>, clear_login: bool)
 }
 
 fn remove_with_retries(path: &Path) -> bool {
-    // Browser files can stay locked for a moment after the process exits.
-    for attempt in 0..6 {
+    // Files stay locked for a few seconds while the browser's processes exit
+    // and antivirus or the search indexer release them.
+    for attempt in 0..25 {
         let result = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
         match result {
             Ok(()) => return true,
-            Err(_) if attempt < 5 => std::thread::sleep(Duration::from_millis(250)),
+            Err(_) if attempt < 24 => std::thread::sleep(Duration::from_millis(200)),
             Err(_) => return false,
         }
     }
     false
+}
+
+/// Stops every process whose command line points at this app's profile
+/// folder. This catches helpers and windows that the tracked process ID
+/// does not cover.
+fn stop_profile_processes(data_dir: &Path) {
+    let folder = data_dir.display().to_string().replace('\'', "''");
+    let script = format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{folder}') }} | \
+         ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+    );
+    let mut command = Command::new("powershell");
+    command
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let _ = command.status();
+    std::thread::sleep(Duration::from_millis(400));
 }
 
 fn stop_process_tree(pid: u32) {
