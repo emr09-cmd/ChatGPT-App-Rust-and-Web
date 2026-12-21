@@ -26,7 +26,8 @@ A tiny Windows tray app that gives ChatGPT its own window and lets you show or h
 Right-click the tray icon and choose **Settings...** to change things in a normal window:
 
 - the shortcut (click the box and press the keys you want)
-- the browser (Automatic, Chrome, Brave or Edge) and the window size
+- the browser (Automatic, Chrome, Brave or Edge)
+- the window size: type the width and height, or press **Adjust by dragging a sample window...**, resize the sample window by its edges until it looks right, then press **Use this size**. Press **Save** in Settings to keep it. The ChatGPT window uses that size whenever it opens, and a window that is already open is resized when you save.
 - Start with Windows
 - Show the icon in the system tray
 - Show ChatGPT in the taskbar (turn this off to hide its taskbar button; it also leaves Alt+Tab)
@@ -48,6 +49,7 @@ If you hide the tray icon, start the app again (for example from its `.exe` or a
 #   Ctrl+Alt+G   Ctrl+Shift+Space   Win+Alt+C   Alt+`   F9
 hotkey = Ctrl+Alt+G
 
+# Size of the ChatGPT window in pixels at 100% display scaling
 width = 900
 height = 650
 
