@@ -21,7 +21,7 @@ use windows_sys::Win32::{
             ES_AUTOHSCROLL, ES_NUMBER, ES_READONLY, GetDlgItem, GetSystemMetrics, GetWindowTextW, IDCANCEL, IDOK,
             IsIconic, IsWindow, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, NONCLIENTMETRICSW, RegisterClassW,
             SM_CXSCREEN, SM_CYSCREEN, SPI_GETNONCLIENTMETRICS, SW_RESTORE, SW_SHOW, SendMessageW, SetForegroundWindow,
-            ShowWindow, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD,
+            SetWindowTextW, ShowWindow, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD,
             WS_EX_CLIENTEDGE, WS_MINIMIZEBOX, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
         },
     },
@@ -29,7 +29,8 @@ use windows_sys::Win32::{
 
 use crate::{
     autostart,
-    config::{BrowserChoice, Hotkey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, Settings, URL},
+    config::{BrowserChoice, DEFAULT_HEIGHT, DEFAULT_WIDTH, Hotkey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, Settings, URL},
+    size_preview,
     win::{APP_NAME, wide},
 };
 
@@ -47,6 +48,7 @@ const ID_PREWARM: i32 = 114;
 const ID_FOCUS: i32 = 115;
 const ID_TOP: i32 = 116;
 const ID_ADVANCED: i32 = 120;
+const ID_DRAG_SIZE: i32 = 121;
 const ID_RESET_HOTKEY: i32 = 117;
 const ID_RESET_LOGIN: i32 = 118;
 
@@ -119,7 +121,7 @@ pub fn open(settings: &Settings) {
         let scale = |value: i32| value * dpi as i32 / 96;
 
         // Client area size at 96 dpi.
-        let (client_w, client_h) = (440, 470);
+        let (client_w, client_h) = (440, 504);
         let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let mut frame = RECT { left: 0, top: 0, right: scale(client_w), bottom: scale(client_h) };
         AdjustWindowRectExForDpi(&mut frame, style, 0, 0, dpi);
@@ -319,13 +321,25 @@ fn build_controls(parent: HWND, font: HFONT, dpi: u32, settings: &Settings) {
     );
     child(parent, font, &scale, "STATIC", "pixels", 0, 0, (340, 128, 80, 20), 0);
 
+    child(
+        parent,
+        font,
+        &scale,
+        "BUTTON",
+        "Adjust by dragging a sample window...",
+        WS_TABSTOP | BS_PUSHBUTTON as u32,
+        0,
+        (150, 156, 274, 26),
+        ID_DRAG_SIZE,
+    );
+
     // Options.
-    checkbox("Start with Windows", 168, ID_AUTOSTART, autostart::is_enabled());
-    checkbox("Show the icon in the system tray", 194, ID_TRAY, settings.show_tray_icon);
-    checkbox("Show ChatGPT in the taskbar", 220, ID_TASKBAR, settings.show_in_taskbar);
-    checkbox("Load ChatGPT in the background so it opens instantly", 246, ID_PREWARM, settings.prewarm);
-    checkbox("Hide ChatGPT when I click somewhere else", 272, ID_FOCUS, settings.hide_on_focus_loss);
-    checkbox("Keep ChatGPT on top of other windows", 298, ID_TOP, settings.always_on_top);
+    checkbox("Start with Windows", 202, ID_AUTOSTART, autostart::is_enabled());
+    checkbox("Show the icon in the system tray", 228, ID_TRAY, settings.show_tray_icon);
+    checkbox("Show ChatGPT in the taskbar", 254, ID_TASKBAR, settings.show_in_taskbar);
+    checkbox("Load ChatGPT in the background so it opens instantly", 280, ID_PREWARM, settings.prewarm);
+    checkbox("Hide ChatGPT when I click somewhere else", 306, ID_FOCUS, settings.hide_on_focus_loss);
+    checkbox("Keep ChatGPT on top of other windows", 332, ID_TOP, settings.always_on_top);
 
     child(
         parent,
@@ -335,12 +349,12 @@ fn build_controls(parent: HWND, font: HFONT, dpi: u32, settings: &Settings) {
         "If the tray icon is hidden, start this app again to open Settings.",
         0,
         0,
-        (16, 392, 408, 20),
+        (16, 426, 408, 20),
         0,
     );
 
     // Cache reset shortcut.
-    label("Clear cache shortcut", 332);
+    label("Clear cache shortcut", 366);
     let reset = child(
         parent,
         font,
@@ -349,7 +363,7 @@ fn build_controls(parent: HWND, font: HFONT, dpi: u32, settings: &Settings) {
         "",
         WS_TABSTOP,
         WS_EX_CLIENTEDGE,
-        (150, 328, 274, 24),
+        (150, 362, 274, 24),
         ID_RESET_HOTKEY,
     );
     let reset_value =
@@ -357,7 +371,7 @@ fn build_controls(parent: HWND, font: HFONT, dpi: u32, settings: &Settings) {
     unsafe {
         SendMessageW(reset, HKM_SETHOTKEY, reset_value, 0);
     }
-    checkbox("Clearing the cache also signs me out", 360, ID_RESET_LOGIN, settings.reset_clears_login);
+    checkbox("Clearing the cache also signs me out", 394, ID_RESET_LOGIN, settings.reset_clears_login);
 
     // Buttons.
     child(
@@ -368,11 +382,11 @@ fn build_controls(parent: HWND, font: HFONT, dpi: u32, settings: &Settings) {
         "Advanced settings...",
         WS_TABSTOP | BS_PUSHBUTTON as u32,
         0,
-        (16, 420, 150, 30),
+        (16, 454, 150, 30),
         ID_ADVANCED,
     );
-    child(parent, font, &scale, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, (254, 420, 84, 30), IDCANCEL);
-    child(parent, font, &scale, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, (346, 420, 78, 30), IDOK);
+    child(parent, font, &scale, "BUTTON", "Cancel", WS_TABSTOP | BS_PUSHBUTTON as u32, 0, (254, 454, 84, 30), IDCANCEL);
+    child(parent, font, &scale, "BUTTON", "Save", WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, (346, 454, 78, 30), IDOK);
 }
 
 /// Converts the hotkey control's modifier flags into our modifier bits.
@@ -403,6 +417,16 @@ fn flags_from_modifiers(modifiers: u32) -> u32 {
         flags |= HOTKEYF_SHIFT;
     }
     flags
+}
+
+/// Fills in the width and height boxes (used by the drag-to-resize sample window).
+pub fn set_window_size(settings_window: HWND, width: u32, height: u32) {
+    for (id, value) in [(ID_WIDTH, width), (ID_HEIGHT, height)] {
+        let text = wide(&value.to_string());
+        unsafe {
+            SetWindowTextW(GetDlgItem(settings_window, id), text.as_ptr());
+        }
+    }
 }
 
 fn checked(hwnd: HWND, id: i32) -> bool {
@@ -522,6 +546,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                         DestroyWindow(hwnd);
                     },
                     ID_ADVANCED => crate::open_advanced_settings(),
+                    ID_DRAG_SIZE => {
+                        let size = |id: i32, fallback: u32| text_of(hwnd, id).trim().parse::<u32>().unwrap_or(fallback);
+                        crate::size_preview::open(
+                            hwnd,
+                            size(ID_WIDTH, DEFAULT_WIDTH).clamp(size_preview::MIN_WIDTH, size_preview::MAX_SIZE),
+                            size(ID_HEIGHT, DEFAULT_HEIGHT).clamp(size_preview::MIN_HEIGHT, size_preview::MAX_SIZE),
+                        );
+                    }
                     _ => {}
                 }
             }

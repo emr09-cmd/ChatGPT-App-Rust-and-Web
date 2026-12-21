@@ -6,6 +6,7 @@ mod browser;
 mod config;
 mod log;
 mod settings_ui;
+mod size_preview;
 mod win;
 
 use std::{
@@ -22,7 +23,7 @@ use windows_sys::Win32::{
     Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
     UI::{
-        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext},
         Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
         Shell::{
             NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
@@ -33,13 +34,13 @@ use windows_sys::Win32::{
             DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GA_ROOTOWNER, GWL_EXSTYLE, GetAncestor,
             GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON,
             HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION, IMAGE_ICON, IsDialogMessageW, IsIconic, IsWindow,
-            IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_SEPARATOR, MF_STRING,
-            MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON, SM_CXSMICON,
-            SM_CYICON, SM_CYSMICON, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetMenuDefaultItem, SetTimer, SetWindowLongPtrW,
-            SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-            TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
-            WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            IsWindowVisible, IsZoomed, KillTimer, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_SEPARATOR,
+            MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON,
+            SM_CXSMICON, SM_CYICON, SM_CYSMICON, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetMenuDefaultItem, SetTimer,
+            SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_NONOTIFY, TPM_RETURNCMD,
+            TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY,
+            WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
         },
     },
 };
@@ -275,6 +276,7 @@ impl App {
     fn apply(&mut self, new: config::Settings) -> Result<(), String> {
         let old = self.settings.clone();
         let hotkey_changed = new.hotkey != old.hotkey || new.reset_hotkey != old.reset_hotkey;
+        let size_changed = (new.width, new.height) != (old.width, old.height);
         self.settings = new;
 
         if hotkey_changed || !self.hotkey_registered {
@@ -290,6 +292,9 @@ impl App {
         config::save(&self.settings_path, &self.settings)?;
         // Our own write must not trigger the "settings updated" reload.
         self.settings_modified = modified_time(&self.settings_path);
+        if size_changed {
+            self.resize_chat_window();
+        }
         self.after_settings_change();
         Ok(())
     }
@@ -311,7 +316,12 @@ impl App {
 
         let hotkey_changed = loaded.settings.hotkey != self.settings.hotkey
             || loaded.settings.reset_hotkey != self.settings.reset_hotkey;
+        let size_changed =
+            (loaded.settings.width, loaded.settings.height) != (self.settings.width, self.settings.height);
         self.settings = loaded.settings;
+        if size_changed {
+            self.resize_chat_window();
+        }
 
         if hotkey_changed || !self.hotkey_registered {
             self.register_hotkey();
@@ -419,6 +429,12 @@ impl App {
             }
         }
         self.chat_had_focus = false;
+    }
+
+    fn resize_chat_window(&mut self) {
+        if let Some(hwnd) = self.chat_window() {
+            set_window_size(hwnd, self.settings.width, self.settings.height);
+        }
     }
 
     fn apply_taskbar_button(&mut self) {
@@ -529,6 +545,11 @@ impl App {
 
     /// Show a freshly found window if the user asked for it, otherwise hide it.
     fn finish_launch(&mut self, hwnd: HWND) {
+        // Use the size from Settings. Browsers can restore their own last
+        // size instead; if so, resize and re-centre the window.
+        if set_window_size(hwnd, self.settings.width, self.settings.height) {
+            self.needs_center = true;
+        }
         if self.show_when_ready {
             self.show_when_ready = false;
             self.show();
@@ -582,6 +603,30 @@ impl App {
             }
         }
         self.tray_remove();
+    }
+}
+
+/// Sets the window's outer size. `width` and `height` are in pixels at 100%
+/// display scaling, so they are scaled for the monitor the window is on.
+/// Returns true if the window had to be resized.
+fn set_window_size(hwnd: HWND, width: u32, height: u32) -> bool {
+    unsafe {
+        if IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 {
+            return false;
+        }
+        let dpi = i64::from(GetDpiForWindow(hwnd).max(96));
+        let target_w = (i64::from(width) * dpi / 96) as i32;
+        let target_h = (i64::from(height) * dpi / 96) as i32;
+
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return false;
+        }
+        if (rect.right - rect.left - target_w).abs() <= 2 && (rect.bottom - rect.top - target_h).abs() <= 2 {
+            return false;
+        }
+        SetWindowPos(hwnd, null_mut(), 0, 0, target_w, target_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        true
     }
 }
 
@@ -918,9 +963,12 @@ fn run() -> Result<(), String> {
                     return Err("The message loop failed unexpectedly.".to_string());
                 }
                 _ => {
-                    // Keep Tab, Enter and Esc working in the Settings window.
-                    let settings_window = settings_ui::window();
-                    if !settings_window.is_null() && IsDialogMessageW(settings_window, &message) != 0 {
+                    // Keep Tab, Enter and Esc working in the Settings window and
+                    // in the sample window opened from it.
+                    let handled = [size_preview::window(), settings_ui::window()]
+                        .into_iter()
+                        .any(|dialog| !dialog.is_null() && IsDialogMessageW(dialog, &message) != 0);
+                    if handled {
                         continue;
                     }
                     TranslateMessage(&message);

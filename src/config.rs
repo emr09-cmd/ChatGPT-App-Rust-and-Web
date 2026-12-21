@@ -363,7 +363,8 @@ hotkey = {hotkey}\n\
 \n\
 # The page that opens is locked to {URL} and cannot be changed.\n\
 \n\
-# Size of the window the first time it opens.\n\
+# Size of the ChatGPT window when it opens, in pixels at 100% display scaling.\n\
+# Easiest to set in Settings with \"Adjust by dragging a sample window\".\n\
 width = {width}\n\
 height = {height}\n\
 \n\
