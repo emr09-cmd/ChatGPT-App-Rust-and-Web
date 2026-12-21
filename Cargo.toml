@@ -1,6 +1,6 @@
 [package]
 name = "chatgpt-hotkey"
-version = "0.2.0"
+version = "1.1.0"
 edition = "2024"
 description = "Show and hide a dedicated ChatGPT window with a global Windows keyboard shortcut"
 license = "MIT"

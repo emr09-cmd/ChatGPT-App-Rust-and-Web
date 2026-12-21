@@ -34,9 +34,9 @@ use windows_sys::Win32::{
             DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GA_ROOTOWNER, GWL_EXSTYLE, GetAncestor,
             GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, HICON,
             HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION, IMAGE_ICON, IsDialogMessageW, IsIconic, IsWindow,
-            IsWindowVisible, IsZoomed, KillTimer, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_SEPARATOR,
-            MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXICON,
-            SM_CXSMICON, SM_CYICON, SM_CYSMICON, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
+            IsWindowVisible, IsZoomed, KillTimer, LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_GRAYED,
+            MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+            SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetMenuDefaultItem, SetTimer,
             SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TPM_NONOTIFY, TPM_RETURNCMD,
             TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY,
@@ -727,6 +727,8 @@ fn show_tray_menu(hwnd: HWND) {
         append_menu_item(menu, CMD_SETTINGS, "Settings...", false);
         append_menu_item(menu, CMD_EDIT_SETTINGS, "Advanced settings...", false);
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        let version = wide(&format!("Version {}", env!("CARGO_PKG_VERSION")));
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, version.as_ptr());
         append_menu_item(menu, CMD_QUIT, "Quit", false);
         SetMenuDefaultItem(menu, CMD_TOGGLE as u32, 0);
 

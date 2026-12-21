@@ -84,6 +84,19 @@ jobs:
 
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      - name: Put the release version into the build
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          # The exe, its file properties and the tray menu all show the version from Cargo.toml.
+          $toml = Get-Content Cargo.toml -Raw
+          $updated = [regex]::Replace($toml, '(?m)^version = ".*"', "version = `"$env:VERSION`"", 1)
+          Set-Content -Path Cargo.toml -Value $updated -NoNewline
+          if ((Get-Content Cargo.toml -Raw) -notmatch [regex]::Escape("version = `"$env:VERSION`"")) {
+            throw "Could not set the version in Cargo.toml."
+          }
+
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
